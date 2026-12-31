@@ -263,6 +263,11 @@ class OllamaTests(unittest.TestCase):
             ("http://[::]:11434", "http://[::1]:11434"),
             ("https://remote.example:443", "https://remote.example:443"),
             (":11435", "http://127.0.0.1:11435"),
+            ("remote.example", "http://remote.example:11434"),
+            ("http://remote.example", "http://remote.example"),
+            ("https://remote.example", "https://remote.example"),
+            ("https://remote.example/base", "https://remote.example/base"),
+            ("https://[2001:db8::1]", "https://[2001:db8::1]"),
         ):
             with self.subTest(host=host):
                 with mock.patch.dict(ollama.os.environ, {"OLLAMA_HOST": host}):
