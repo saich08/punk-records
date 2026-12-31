@@ -36,9 +36,9 @@ Example of two independent validation blocks:
 if not models:
     raise ValueError("At least one model is required.")
 
-# web search requires the web interface to be enabled.
-if enable_internet_access and not enable_web_interface:
-    raise ValueError("Internet access requires the web interface.")
+# unsupported runtimes must fail before any setup starts.
+if runtime not in RUNTIMES:
+    raise ValueError(f"Unsupported runtime {runtime!r}.")
 ```
 
 ## Line wrapping
