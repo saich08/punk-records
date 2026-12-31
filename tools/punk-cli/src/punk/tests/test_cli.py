@@ -13,7 +13,7 @@ from click import testing
 
 # internal
 from punk import cli
-from punk import config
+from punk.core import config
 
 
 class CliTests(unittest.TestCase):
@@ -25,7 +25,7 @@ class CliTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.config_dir = pathlib.Path(directory.name) / "punk"
         self.config_path = self.config_dir / "config.json"
-        app_dir = mock.patch("punk.config.click.get_app_dir",
+        app_dir = mock.patch("punk.core.config.click.get_app_dir",
                              return_value=str(self.config_dir))
         app_dir.start()
         self.addCleanup(app_dir.stop)
@@ -72,10 +72,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.config_path.read_text(encoding="utf-8")),
             {
-                "management_tool": "ollama",
+                "runtime": "ollama",
+                "harness": "pi",
                 "models": ["llama3.2"],
-                "enable_web_interface": False,
-                "enable_internet_access": False,
             },
         )
 
@@ -86,8 +85,10 @@ class CliTests(unittest.TestCase):
             [
                 "config",
                 "init",
-                "--management-tool",
-                "custom",
+                "--runtime",
+                "ollama",
+                "--harness",
+                "none",
                 "--model",
                 "model-a",
                 "--model",
@@ -100,10 +101,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.config_path.read_text(encoding="utf-8")),
             {
-                "management_tool": "custom",
+                "runtime": "ollama",
+                "harness": None,
                 "models": ["model-a", "model-b"],
-                "enable_web_interface": False,
-                "enable_internet_access": False,
             },
         )
 
@@ -116,30 +116,22 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.config_path.read_text(encoding="utf-8")),
             {
-                "management_tool": "ollama",
+                "runtime": "ollama",
+                "harness": "pi",
                 "models": ["llama3.2"],
-                "enable_web_interface": False,
-                "enable_internet_access": False,
             },
         )
 
     def test_existing_config_is_preserved(self) -> None:
         # existing user settings must survive every non-forced startup path.
         self.config_dir.mkdir()
-        original = '{"management_tool": "custom", "models": ["my-model"]}\n'
+        original = '{"runtime": "custom", "models": ["my-model"]}\n'
         self.config_path.write_text(original, encoding="utf-8")
 
         # exercise each startup path against the same preexisting config file.
         for args in (
             ["config", "init"],
-            [
-                "config", "init", "--enable-web-interface", "--model",
-                "replacement"
-            ],
-            [
-                "config", "init", "--enable-web-interface",
-                "--enable-internet-access"
-            ],
+            ["config", "init", "--model", "replacement"],
             [],
         ):
             with self.subTest(args=args):
@@ -154,8 +146,7 @@ class CliTests(unittest.TestCase):
         # forced defaults must also discard unknown keys and old settings.
         self.config_dir.mkdir()
         self.config_path.write_text(
-            '{"management_tool": "custom", "models": ["old"], '
-            '"enable_web_interface": true, "enable_internet_access": true, '
+            '{"runtime": "custom", "models": ["old"], '
             '"extra": 1}',
             encoding="utf-8",
         )
@@ -170,10 +161,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.config_path.read_text(encoding="utf-8")),
             {
-                "management_tool": "ollama",
+                "runtime": "ollama",
+                "harness": "pi",
                 "models": ["llama3.2"],
-                "enable_web_interface": False,
-                "enable_internet_access": False,
             },
         )
         self.assertEqual(list(self.config_dir.iterdir()), [self.config_path])
@@ -184,20 +174,21 @@ class CliTests(unittest.TestCase):
         self.config_dir.mkdir()
         self.config_path.write_text("{", encoding="utf-8")
 
-        # replace invalid json using explicit model and web-interface options.
+        # replace invalid json using explicit model options.
         result = testing.CliRunner().invoke(
             cli.main,
             [
                 "config",
                 "init",
                 "--force",
-                "--management-tool",
-                "custom",
+                "--runtime",
+                "ollama",
+                "--harness",
+                "none",
                 "--model",
                 "one",
                 "--model",
                 "two",
-                "--enable-web-interface",
             ],
         )
 
@@ -206,10 +197,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.config_path.read_text(encoding="utf-8")),
             {
-                "management_tool": "custom",
+                "runtime": "ollama",
+                "harness": None,
                 "models": ["one", "two"],
-                "enable_web_interface": True,
-                "enable_internet_access": False,
             },
         )
 
@@ -229,7 +219,7 @@ class CliTests(unittest.TestCase):
     def test_force_write_failure_preserves_config_and_cleans_up(self) -> None:
         # simulate a partial write before the atomic replacement can happen.
         self.config_dir.mkdir()
-        original = '{"management_tool": "ollama", "models": ["old"]}\n'
+        original = '{"runtime": "ollama", "models": ["old"]}\n'
         self.config_path.write_text(original, encoding="utf-8")
         factory = tempfile.NamedTemporaryFile
 
@@ -241,7 +231,7 @@ class CliTests(unittest.TestCase):
             return temporary_file
 
         # inject a disk failure before atomic replacement can occur.
-        with mock.patch("punk.config.tempfile.NamedTemporaryFile",
+        with mock.patch("punk.core.config.tempfile.NamedTemporaryFile",
                         side_effect=failing_file):
             result = testing.CliRunner().invoke(cli.main,
                                                 ["config", "init", "--force"])
@@ -256,11 +246,11 @@ class CliTests(unittest.TestCase):
     def test_force_replace_failure_preserves_config_and_cleans_up(self) -> None:
         # a denied replacement must retain the original and clean scratch data.
         self.config_dir.mkdir()
-        original = '{"management_tool": "ollama", "models": ["old"]}\n'
+        original = '{"runtime": "ollama", "models": ["old"]}\n'
         self.config_path.write_text(original, encoding="utf-8")
 
         # deny the atomic replacement after the temporary file has been written.
-        with mock.patch("punk.config.pathlib.Path.replace",
+        with mock.patch("punk.core.config.pathlib.Path.replace",
                         side_effect=PermissionError("Denied")):
             result = testing.CliRunner().invoke(cli.main,
                                                 ["config", "init", "--force"])
@@ -274,7 +264,7 @@ class CliTests(unittest.TestCase):
     def test_force_invalid_options_preserve_config(self) -> None:
         # invalid forced options must fail before touching existing settings.
         self.config_dir.mkdir()
-        original = '{"management_tool": "ollama", "models": ["old"]}\n'
+        original = '{"runtime": "ollama", "models": ["old"]}\n'
         self.config_path.write_text(original, encoding="utf-8")
 
         # force must not bypass model-name validation.
@@ -299,109 +289,6 @@ class CliTests(unittest.TestCase):
         self.assertTrue(self.config_path.is_dir())
         self.assertEqual(list(self.config_dir.iterdir()), [self.config_path])
 
-    def test_config_web_interface_flag(self) -> None:
-        # verify that a persisted web-interface option reaches setup.
-        result = testing.CliRunner().invoke(
-            cli.main, ["config", "init", "--enable-web-interface"])
-
-        # the stored web-interface setting must be a boolean, not a string.
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIs(
-            json.loads(self.config_path.read_text(
-                encoding="utf-8"))["enable_web_interface"],
-            True,
-        )
-        with mock.patch("punk.cli.setup.setup") as setup:
-            result = testing.CliRunner().invoke(cli.main, ["init"])
-        self.assertEqual(result.exit_code, 0, result.output)
-        setup.assert_called_once_with(
-            config.AppConfig("ollama", ("llama3.2",), True))
-
-    def test_explicit_disable_web_interface_flag(self) -> None:
-        # serialize the disabled flag as a boolean rather than a string.
-        result = testing.CliRunner().invoke(
-            cli.main, ["config", "init", "--disable-web-interface"])
-
-        # an explicit disable option must serialize as the json false value.
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIs(
-            json.loads(self.config_path.read_text(
-                encoding="utf-8"))["enable_web_interface"],
-            False,
-        )
-
-    def test_internet_access_flag_and_setup(self) -> None:
-        # verify that saved search settings reach the setup boundary.
-        result = testing.CliRunner().invoke(
-            cli.main,
-            [
-                "config", "init", "--enable-web-interface",
-                "--enable-internet-access"
-            ],
-        )
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIs(
-            json.loads(self.config_path.read_text(
-                encoding="utf-8"))["enable_internet_access"],
-            True,
-        )
-        with mock.patch("punk.cli.setup.setup") as setup:
-            result = testing.CliRunner().invoke(cli.main, ["init"])
-        self.assertEqual(result.exit_code, 0, result.output)
-        setup.assert_called_once_with(
-            config.AppConfig("ollama", ("llama3.2",), True, True))
-
-    def test_force_enables_and_disables_internet_access(self) -> None:
-        # both boolean flag directions must replace the saved search setting.
-        for flag, enabled in (
-            ("--enable-internet-access", True),
-            ("--disable-internet-access", False),
-        ):
-            with self.subTest(flag=flag):
-                result = testing.CliRunner().invoke(cli.main, [
-                    "config", "init", "--force", "--enable-web-interface", flag
-                ])
-                self.assertEqual(result.exit_code, 0, result.output)
-                self.assertIs(
-                    json.loads(self.config_path.read_text(
-                        encoding="utf-8"))["enable_internet_access"],
-                    enabled,
-                )
-
-    def test_internet_access_requires_web_interface_without_writing(
-            self) -> None:
-        # invalid search options must not create or replace configuration.
-        result = testing.CliRunner().invoke(
-            cli.main, ["config", "init", "--enable-internet-access"])
-        self.assertEqual(result.exit_code, 2)
-        self.assertIn("requires --enable-web-interface", result.output)
-        self.assertFalse(self.config_path.exists())
-
-        # repeat invalid search options after creating a valid existing config.
-        testing.CliRunner().invoke(cli.main, ["config", "init"])
-        original = self.config_path.read_bytes()
-        result = testing.CliRunner().invoke(
-            cli.main, ["config", "init", "--force", "--enable-internet-access"])
-        self.assertEqual(result.exit_code, 2)
-        self.assertEqual(self.config_path.read_bytes(), original)
-
-    def test_legacy_webui_config_defaults_internet_access_to_disabled(
-            self) -> None:
-        # legacy configuration must stay byte-for-byte unchanged after loading.
-        self.config_dir.mkdir()
-        original = json.dumps({
-            "management_tool": "ollama",
-            "models": ["model"],
-            "enable_web_interface": True,
-        })
-        self.config_path.write_text(original, encoding="utf-8")
-        with mock.patch("punk.cli.setup.setup") as setup:
-            result = testing.CliRunner().invoke(cli.main, ["init"])
-        self.assertEqual(result.exit_code, 0, result.output)
-        setup.assert_called_once_with(
-            config.AppConfig("ollama", ("model",), True, False))
-        self.assertEqual(self.config_path.read_text(encoding="utf-8"), original)
-
     def test_config_help_does_not_initialize(self) -> None:
         # nested help commands must not initialize configuration either.
         for args in (
@@ -409,7 +296,6 @@ class CliTests(unittest.TestCase):
             ["config", "--help"],
             ["config", "init", "--help"],
             ["config", "init", "--force", "--help"],
-            ["config", "init", "--enable-internet-access", "--help"],
         ):
             with self.subTest(args=args):
                 result = testing.CliRunner().invoke(cli.main, args)
@@ -421,7 +307,7 @@ class CliTests(unittest.TestCase):
 
     def test_init_reports_filesystem_error(self) -> None:
         # surface permission failures instead of reporting successful creation.
-        with mock.patch("punk.config.pathlib.Path.mkdir",
+        with mock.patch("punk.core.config.pathlib.Path.mkdir",
                         side_effect=PermissionError("Permission denied")):
             result = testing.CliRunner().invoke(cli.main, ["config", "init"])
 
@@ -443,7 +329,7 @@ class CliTests(unittest.TestCase):
 
     def test_init_rejects_blank_names(self) -> None:
         # reject whitespace-only options before creating the config directory.
-        for option in ("--management-tool", "--model"):
+        for option in ("--model",):
             with self.subTest(option=option):
                 result = testing.CliRunner().invoke(
                     cli.main, ["config", "init", option, " "])
@@ -460,13 +346,14 @@ class CliTests(unittest.TestCase):
 
         # setup must receive the same defaults that were persisted to disk.
         self.assertEqual(result.exit_code, 0, result.output)
-        setup.assert_called_once_with(config.AppConfig("ollama", ("llama3.2",)))
+        setup.assert_called_once_with(
+            config.AppConfig("ollama", ("llama3.2",), harness="pi"))
         self.assertTrue(self.config_path.is_file())
 
     def test_setup_uses_saved_config(self) -> None:
         # setup must consume saved models without rewriting their source file.
         self.config_dir.mkdir()
-        original = '{"management_tool": "ollama", "models": ["one", "two"]}\n'
+        original = '{"runtime": "ollama", "models": ["one", "two"]}\n'
         self.config_path.write_text(original, encoding="utf-8")
         with mock.patch("punk.cli.setup.setup") as setup:
             result = testing.CliRunner().invoke(cli.main, ["init"])
@@ -485,8 +372,7 @@ class CliTests(unittest.TestCase):
         # setup help must retain its public wording without triggering setup.
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn(
-            "Set up models and the optional web interface from "
-            "application configuration.",
+            "Set up the runtime, models, and harness from configuration.",
             " ".join(result.output.split()),
         )
         self.assertNotIn("Args:", result.output)
@@ -500,26 +386,14 @@ class CliTests(unittest.TestCase):
             "{",
             "[]",
             "{}",
-            '{"management_tool": 42, "models": ["one"]}',
-            '{"management_tool": " ", "models": ["one"]}',
-            '{"management_tool": "ollama", "models": []}',
-            '{"management_tool": "ollama", "models": "one"}',
-            '{"management_tool": "ollama", "models": [" "]}',
-            '{"management_tool": "ollama", "models": [1]}',
-            '{"management_tool": "ollama", "models": ["one"], '
-            '"enable_web_interface": "true"}',
-            '{"management_tool": "ollama", "models": ["one"], '
-            '"enable_web_interface": 1}',
-            '{"management_tool": "ollama", "models": ["one"], '
-            '"enable_web_interface": null}',
-            '{"management_tool": "ollama", "models": ["one"], '
-            '"enable_internet_access": "true"}',
-            '{"management_tool": "ollama", "models": ["one"], '
-            '"enable_internet_access": 1}',
-            '{"management_tool": "ollama", "models": ["one"], '
-            '"enable_internet_access": null}',
-            '{"management_tool": "ollama", "models": ["one"], '
-            '"enable_internet_access": true}',
+            '{"runtime": 42, "models": ["one"]}',
+            '{"runtime": " ", "models": ["one"]}',
+            '{"runtime": "ollama", "models": []}',
+            '{"runtime": "ollama", "models": ["one"], "harness": 1}',
+            '{"runtime": "ollama", "models": ["one"], "harness": " "}',
+            '{"runtime": "ollama", "models": "one"}',
+            '{"runtime": "ollama", "models": [" "]}',
+            '{"runtime": "ollama", "models": [1]}',
         )
         for content in invalid_configs:
             with self.subTest(content=content):
@@ -536,7 +410,7 @@ class CliTests(unittest.TestCase):
 
     def test_setup_reports_config_read_error(self) -> None:
         # valid destination paths can still have unreadable contents.
-        with mock.patch("punk.config.pathlib.Path.read_text",
+        with mock.patch("punk.core.config.pathlib.Path.read_text",
                         side_effect=PermissionError("Denied")):
             result = testing.CliRunner().invoke(cli.main, ["init"])
 
@@ -545,15 +419,60 @@ class CliTests(unittest.TestCase):
         self.assertIn("Could not read config", result.output)
 
     def test_setup_rejects_unsupported_tool(self) -> None:
-        # unsupported managers must fail before executable discovery begins.
+        # unsupported runtimes must fail before executable discovery begins.
         self.config_dir.mkdir()
-        self.config_path.write_text(
-            '{"management_tool": "custom", "models": ["one"]}',
-            encoding="utf-8")
-        with mock.patch("punk.setup.shutil.which") as which:
+        self.config_path.write_text('{"runtime": "custom", "models": ["one"]}',
+                                    encoding="utf-8")
+        with mock.patch("punk.runtimes.ollama.shutil.which") as which:
             result = testing.CliRunner().invoke(cli.main, ["init"])
 
-        # unsupported managers must fail before executable discovery.
+        # unsupported runtimes must fail before executable discovery.
         self.assertEqual(result.exit_code, 1)
-        self.assertIn("Only 'ollama' is supported", result.output)
+        self.assertIn("Supported: ollama, llama.cpp", result.output)
+        which.assert_not_called()
+
+    def test_runtime_specific_default_model(self) -> None:
+        # each runtime needs a default written in its own naming scheme.
+        result = testing.CliRunner().invoke(
+            cli.main, ["config", "init", "--runtime", "llama.cpp"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        saved = config.load_config()
+        self.assertEqual(saved.runtime, "llama.cpp")
+        self.assertEqual(saved.models, config.DEFAULT_MODELS["llama.cpp"])
+        self.assertIsNone(config.model_name_error(saved.runtime, saved.models))
+
+    def test_invalid_llama_cpp_names_are_rejected_without_writing(self) -> None:
+        # unusable names must fail before a config file is created.
+        for args, message in (
+            (["--model", "llama3.2"], "owner/repository"),
+            (["--model", "owner/repo"], "owner/repository"),
+            (["--model", "--x/repo:Q4"], "owner/repository"),
+        ):
+            with self.subTest(args=args):
+                result = testing.CliRunner().invoke(
+                    cli.main,
+                    ["config", "init", "--runtime", "llama.cpp", *args])
+                self.assertEqual(result.exit_code, 2)
+                self.assertIn(message, " ".join(result.output.split()))
+                self.assertFalse(self.config_path.exists())
+
+    def test_unknown_choices_are_rejected(self) -> None:
+        # misspelled names must fail when written rather than during setup.
+        for option in ("--runtime", "--harness"):
+            with self.subTest(option=option):
+                result = testing.CliRunner().invoke(
+                    cli.main, ["config", "init", option, "unknown"])
+                self.assertEqual(result.exit_code, 2)
+                self.assertFalse(self.config_path.exists())
+
+    def test_setup_rejects_unsupported_harness(self) -> None:
+        # hand-edited harness names must fail before executable discovery.
+        self.config_dir.mkdir()
+        self.config_path.write_text(
+            '{"runtime": "ollama", "models": ["one"], "harness": "other"}',
+            encoding="utf-8")
+        with mock.patch("punk.runtimes.ollama.shutil.which") as which:
+            result = testing.CliRunner().invoke(cli.main, ["init"])
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("Unsupported harness 'other'", result.output)
         which.assert_not_called()
