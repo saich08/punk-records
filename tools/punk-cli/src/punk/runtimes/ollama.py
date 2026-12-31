@@ -150,14 +150,18 @@ def ollama_url() -> str:
     host = os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434"
     if host.startswith(":"):
         host = f"127.0.0.1{host}"
+
+    # like ollama, use its own port only when no scheme implies another one.
+    default_port = None
     if "://" not in host:
         host = f"http://{host}"
+        default_port = 11434
 
     # reject credentials and unsupported schemes before composing the endpoint.
     try:
         url = urllib.parse.urlsplit(host)
         hostname = url.hostname
-        port = url.port or 11434
+        port = url.port or default_port
         if (url.scheme not in ("http", "https") or not hostname
                 or url.username is not None):
             raise ValueError("expected an HTTP(S) host")
@@ -171,11 +175,13 @@ def ollama_url() -> str:
         # url authorities require brackets around ipv6 address literals.
         if ":" in hostname:
             hostname = f"[{hostname}]"
+
+        # an omitted port leaves the scheme's standard port in effect.
+        netloc = hostname if port is None else f"{hostname}:{port}"
     except ValueError as error:
         raise click.ClickException(f"Invalid OLLAMA_HOST: {error}") from error
 
-    return urllib.parse.urlunsplit(
-        (url.scheme, f"{hostname}:{port}", url.path, "", ""))
+    return urllib.parse.urlunsplit((url.scheme, netloc, url.path, "", ""))
 
 
 def ollama_context(model: str) -> int:
